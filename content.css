@@ -1,0 +1,234 @@
+/* Walmart ID Grabber - On-page overlays */
+
+.wmid-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 4px 0 6px 0;
+  padding: 2px 7px 2px 6px;
+  border-radius: 6px;
+  background: #f0f6fc;
+  border: 1px solid #b8d8f5;
+  color: #004f9a;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  user-select: none;
+  z-index: 20;
+  position: relative;
+  max-width: 100%;
+  box-sizing: border-box;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.wmid-badge:hover {
+  background: #0071ce;
+  border-color: #0071ce;
+  color: #ffffff;
+}
+
+.wmid-badge:focus-visible {
+  outline: 2px solid #ffc220;
+  outline-offset: 1px;
+}
+
+.wmid-badge.wmid-copied {
+  background: #1a7f37;
+  border-color: #1a7f37;
+  color: #ffffff;
+}
+
+.wmid-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffc220;
+  flex-shrink: 0;
+}
+
+.wmid-badge.wmid-sponsored .wmid-badge-dot {
+  background: #d97706;
+}
+
+.wmid-badge-label {
+  opacity: 0.78;
+  font-weight: 500;
+}
+
+.wmid-badge-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.wmid-badge-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(0, 79, 154, 0.1);
+  color: inherit;
+}
+
+.wmid-badge:hover .wmid-badge-tag,
+.wmid-badge.wmid-copied .wmid-badge-tag {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.wmid-badge-copy-icon {
+  font-size: 10px;
+  opacity: 0.75;
+  margin-left: 1px;
+}
+
+.wmid-badge-overlay {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  margin: 0;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+/* Product detail page floating pill */
+.wmid-pdp-panel {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 2147483640;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 220px;
+  max-width: 300px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #d0e2f2;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  color: #1e293b;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.wmid-pdp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wmid-pdp-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0071ce;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.wmid-pdp-close {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.wmid-pdp-close:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.wmid-pdp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  padding: 6px 8px;
+}
+
+.wmid-pdp-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.wmid-pdp-btn {
+  border: none;
+  border-radius: 6px;
+  background: #0071ce;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+
+.wmid-pdp-btn:hover {
+  background: #005ba6;
+}
+
+.wmid-pdp-btn.wmid-copied {
+  background: #1a7f37;
+}
+
+.wmid-pdp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+  color: #475569;
+}
+
+.wmid-pdp-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #334155;
+  font-weight: 500;
+}
+
+.wmid-pdp-variants {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #475569;
+  padding-top: 2px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.wmid-pdp-link-btn {
+  border: none;
+  background: transparent;
+  color: #0071ce;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.wmid-pdp-link-btn:hover {
+  text-decoration: underline;
+}
+
+/* Hidden state when user disables badges */
+body.wmid-hide-badges .wmid-badge,
+body.wmid-hide-badges .wmid-pdp-panel {
+  display: none !important;
+}

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Walmart ID Grabber</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Header -->
+    <header class="header">
+      <div class="brand">
+        <span class="spark" aria-hidden="true"></span>
+        <div>
+          <h1>Walmart ID Grabber <span class="version-pill" id="versionBadge"></span></h1>
+          <p class="subtitle" id="statusText">Checking active tab...</p>
+        </div>
+      </div>
+      <button id="rescanBtn" class="icon-btn" title="Rescan current page" aria-label="Rescan">↻</button>
+    </header>
+
+    <!-- Non-Walmart warning banner -->
+    <div id="notWalmartBanner" class="banner hidden">
+      Open a <strong>walmart.com</strong> search, category, or product page to scan IDs. You can still view and export saved session IDs below.
+    </div>
+
+    <!-- Mode Tabs -->
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="page" role="tab" aria-selected="true">
+        Current Page <span class="tab-count" id="pageCount">0</span>
+      </button>
+      <button class="tab" data-tab="session" role="tab" aria-selected="false">
+        Session Saved <span class="tab-count" id="sessionCount">0</span>
+      </button>
+    </div>
+
+    <!-- Stats Row -->
+    <div class="stats">
+      <div class="stat">
+        <span class="stat-val" id="statShowing">0</span>
+        <span class="stat-label">Showing</span>
+      </div>
+      <div class="stat">
+        <span class="stat-val" id="statSponsored">0</span>
+        <span class="stat-label">Sponsored</span>
+      </div>
+      <div class="stat">
+        <span class="stat-val" id="statVariants">0</span>
+        <span class="stat-label">Variants</span>
+      </div>
+    </div>
+
+    <!-- Search & Filter Controls -->
+    <div class="controls">
+      <input
+        type="search"
+        id="searchInput"
+        class="search-input"
+        placeholder="Filter by ID, title, or seller..."
+        autocomplete="off"
+      />
+
+      <div class="chips">
+        <label class="chip">
+          <input type="checkbox" id="filterSkipSponsored" />
+          <span>No sponsored</span>
+        </label>
+        <label class="chip">
+          <input type="checkbox" id="filterWalmartOnly" />
+          <span>Walmart sold</span>
+        </label>
+        <label class="chip">
+          <input type="checkbox" id="filterInStock" />
+          <span>In stock</span>
+        </label>
+        <label class="chip">
+          <input type="checkbox" id="filterVariants" />
+          <span>Variants</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- Items List -->
+    <main class="list-wrap">
+      <div id="itemsList" class="items-list"></div>
+      <div id="emptyState" class="empty-state hidden">
+        No Walmart IDs match the current filters.
+      </div>
+    </main>
+
+    <!-- Primary Actions -->
+    <div class="actions">
+      <div class="copy-group">
+        <button id="copyAllBtn" class="btn btn-primary">Copy All IDs</button>
+        <select id="copyDelimiter" class="delim-select" title="Copy separator">
+          <option value="newline">Lines</option>
+          <option value="comma">Comma</option>
+          <option value="space">Space</option>
+        </select>
+      </div>
+      <div class="export-row">
+        <button id="exportCsvBtn" class="btn btn-secondary">Export CSV</button>
+        <button id="exportTxtBtn" class="btn btn-secondary">Export TXT</button>
+        <button id="saveSessionBtn" class="btn btn-secondary" title="Add current filtered IDs to session">Save to Session</button>
+        <button id="clearSessionBtn" class="btn btn-danger hidden" title="Clear all saved session IDs">Clear</button>
+      </div>
+    </div>
+
+    <!-- Footer Settings -->
+    <footer class="footer">
+      <label class="toggle">
+        <input type="checkbox" id="toggleBadges" checked />
+        <span>On-page badges</span>
+      </label>
+      <label class="toggle">
+        <input type="checkbox" id="toggleAutoCollect" />
+        <span>Auto-collect pages</span>
+      </label>
+    </footer>
+
+    <!-- Toast -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,961 @@
+(() => {
+  if (window.__WMID_GRABBER_LOADED__) return;
+  window.__WMID_GRABBER_LOADED__ = true;
+
+  const DEFAULT_SETTINGS = {
+    showBadges: true,
+    autoCollect: false,
+    skipSponsored: false,
+    walmartOnly: false,
+    inStockOnly: false,
+    includeVariants: false,
+    copyDelimiter: "newline"
+  };
+
+  let settings = { ...DEFAULT_SETTINGS };
+  let extractedMap = new Map(); // id -> item object
+  let mainPdpId = null;
+  const initialUrl = location.href;
+  let lastUrl = location.href;
+  let pdpDismissedForUrl = null;
+  let scanTimer = null;
+  let isScanning = false;
+  let lastBadgeCount = -1;
+  let lastAutoCollectSig = "";
+  let domObserver = null;
+  let urlPollInterval = null;
+  let isDestroyed = false;
+
+  const IP_REGEX = /\/ip\/(?:[^/?#]+\/)?(\d{5,15})(?=[/?#]|$)/i;
+  const NUMERIC_ID_REGEX = /^\d{5,15}$/;
+
+  // ------------------------------------------------------------
+  // Runtime lifecycle safety (prevents MV3 invalidated-context errors)
+  // ------------------------------------------------------------
+  function isContextValid() {
+    try {
+      return Boolean(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function destroy() {
+    if (isDestroyed) return;
+    isDestroyed = true;
+    if (scanTimer) {
+      clearTimeout(scanTimer);
+      scanTimer = null;
+    }
+    if (domObserver) {
+      domObserver.disconnect();
+      domObserver = null;
+    }
+    if (urlPollInterval) {
+      clearInterval(urlPollInterval);
+      urlPollInterval = null;
+    }
+  }
+
+  function safeSendMessage(payload) {
+    if (!isContextValid()) {
+      destroy();
+      return;
+    }
+    try {
+      const maybePromise = chrome.runtime.sendMessage(payload);
+      if (maybePromise && typeof maybePromise.catch === "function") {
+        maybePromise.catch(() => {});
+      }
+    } catch (_) {
+      destroy();
+    }
+  }
+
+  // ------------------------------------------------------------
+  // Helpers
+  // ------------------------------------------------------------
+  function cleanText(val) {
+    if (typeof val !== "string") return "";
+    return val.replace(/\s+/g, " ").trim();
+  }
+
+  function getUrlKey(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      return u.origin + u.pathname + u.search;
+    } catch (_) {
+      return String(rawUrl || "");
+    }
+  }
+
+  const initialUrlKey = getUrlKey(initialUrl);
+
+  function formatPrice(raw) {
+    if (raw === null || raw === undefined || raw === "") return "";
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return `$${raw.toFixed(2)}`;
+    }
+    const str = String(raw).trim();
+    if (!str) return "";
+    if (str.startsWith("$")) return str.slice(0, 32);
+    const match = str.match(/\d+(?:,\d{3})*(?:\.\d{1,2})?/);
+    return match ? `$${match[0]}` : str.slice(0, 32);
+  }
+
+  function extractIdFromUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return null;
+
+    // Direct /ip/ match
+    const direct = rawUrl.match(IP_REGEX);
+    if (direct) return direct[1];
+
+    // Check wrapped redirect query params (e.g. sponsored /sp/track?rd=...)
+    try {
+      const parsed = new URL(rawUrl, location.origin);
+      const redirectKeys = ["rd", "redirect", "url", "u", "dest", "target"];
+      for (const key of redirectKeys) {
+        const val = parsed.searchParams.get(key);
+        if (!val) continue;
+        let decoded = val;
+        try {
+          decoded = decodeURIComponent(val);
+        } catch (_) {}
+        const nested = decoded.match(IP_REGEX);
+        if (nested) return nested[1];
+        try {
+          const twice = decodeURIComponent(decoded);
+          const nested2 = twice.match(IP_REGEX);
+          if (nested2) return nested2[1];
+        } catch (_) {}
+      }
+      for (const param of ["usItemId", "itemId", "selectedItemId"]) {
+        const v = parsed.searchParams.get(param);
+        if (v && NUMERIC_ID_REGEX.test(v)) return v;
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  function buildCanonicalUrl(id, rawUrl) {
+    if (rawUrl && typeof rawUrl === "string") {
+      try {
+        const u = new URL(rawUrl, "https://www.walmart.com");
+        if (
+          u.protocol === "https:" &&
+          (u.hostname === "www.walmart.com" || u.hostname === "walmart.com") &&
+          u.pathname.includes("/ip/")
+        ) {
+          return `https://www.walmart.com${u.pathname}`;
+        }
+      } catch (_) {}
+    }
+    return `https://www.walmart.com/ip/${id}`;
+  }
+
+  function isSponsoredUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return false;
+    return /\/sp\/track\b/i.test(rawUrl) || /[?&]athsp=/i.test(rawUrl) || /[?&]adUid=/i.test(rawUrl);
+  }
+
+  function detectCardSponsored(el, href) {
+    if (isSponsoredUrl(href)) return true;
+    if (!el) return false;
+    const autoId = el.getAttribute("data-automation-id") || "";
+    if (autoId.toLowerCase().includes("sponsored")) return true;
+    const text = el.innerText || "";
+    if (/\bSponsored\b/i.test(text.slice(0, 140))) return true;
+    return false;
+  }
+
+  function normalizeAvailability(raw) {
+    if (!raw) return "";
+    const s = String(raw).toUpperCase();
+    if (s.includes("OUT_OF_STOCK") || s.includes("OUT OF STOCK") || s === "UNAVAILABLE") return "Out of stock";
+    if (s.includes("IN_STOCK") || s.includes("IN STOCK") || s === "AVAILABLE") return "In stock";
+    if (s.includes("LIMITED")) return "Limited stock";
+    return cleanText(String(raw)).replace(/_/g, " ").slice(0, 40);
+  }
+
+  function normalizeSeller(sellerName, sellerType) {
+    const name = cleanText(sellerName || "");
+    const type = cleanText(sellerType || "").toUpperCase();
+    if (/walmart/i.test(name) || type === "INTERNAL") {
+      return name || "Walmart.com";
+    }
+    if (name) return name.slice(0, 100);
+    if (type === "EXTERNAL") return "3rd-party seller";
+    return "";
+  }
+
+  function isWalmartSeller(seller) {
+    if (!seller) return false;
+    return /\bwalmart\b/i.test(seller);
+  }
+
+  function mergeItem(map, incoming) {
+    if (!incoming || !incoming.id || !NUMERIC_ID_REGEX.test(String(incoming.id))) return;
+    const id = String(incoming.id);
+    const url = buildCanonicalUrl(id, incoming.url);
+    const prev = map.get(id);
+    if (!prev) {
+      map.set(id, {
+        id,
+        title: cleanText(incoming.title || "").slice(0, 300),
+        price: formatPrice(incoming.price),
+        seller: cleanText(incoming.seller || "").slice(0, 100),
+        availability: normalizeAvailability(incoming.availability),
+        url,
+        isSponsored: Boolean(incoming.isSponsored),
+        isVariant: Boolean(incoming.isVariant),
+        source: incoming.source || "dom"
+      });
+      return;
+    }
+
+    map.set(id, {
+      id,
+      title: prev.title || cleanText(incoming.title || "").slice(0, 300),
+      price: prev.price || formatPrice(incoming.price),
+      seller: prev.seller || cleanText(incoming.seller || "").slice(0, 100),
+      availability: prev.availability || normalizeAvailability(incoming.availability),
+      url: prev.url.length > url.length ? prev.url : url,
+      isSponsored: prev.isSponsored && Boolean(incoming.isSponsored),
+      isVariant: prev.isVariant && Boolean(incoming.isVariant),
+      source: prev.source === "next_data" ? prev.source : (incoming.source || prev.source)
+    });
+  }
+
+  async function copyToClipboard(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        ta.remove();
+        return ok;
+      } catch (__) {
+        return false;
+      }
+    }
+  }
+
+  function stopBubble(e) {
+    e.stopPropagation();
+  }
+
+  // ------------------------------------------------------------
+  // Source 1: __NEXT_DATA__ structured JSON
+  // ------------------------------------------------------------
+  function parseNextData(map) {
+    const script = document.getElementById("__NEXT_DATA__");
+    if (!script || !script.textContent) return null;
+
+    let data;
+    try {
+      data = JSON.parse(script.textContent);
+    } catch (_) {
+      return null;
+    }
+
+    let detectedPdpId = null;
+
+    try {
+      const product = data?.props?.pageProps?.initialData?.data?.product;
+      if (product?.usItemId && NUMERIC_ID_REGEX.test(String(product.usItemId))) {
+        detectedPdpId = String(product.usItemId);
+        mergeItem(map, {
+          id: detectedPdpId,
+          title: product.name,
+          price:
+            product.priceInfo?.currentPrice?.priceString ||
+            product.priceInfo?.currentPrice?.price,
+          seller: normalizeSeller(product.sellerDisplayName || product.sellerName, product.sellerType),
+          availability: product.availabilityStatus,
+          url: product.canonicalUrl,
+          isSponsored: false,
+          isVariant: false,
+          source: "next_data"
+        });
+
+        const variantsMap = product.variantsMap;
+        if (variantsMap && typeof variantsMap === "object") {
+          for (const key of Object.keys(variantsMap)) {
+            const v = variantsMap[key];
+            if (v?.usItemId && NUMERIC_ID_REGEX.test(String(v.usItemId))) {
+              const vid = String(v.usItemId);
+              if (vid !== detectedPdpId) {
+                mergeItem(map, {
+                  id: vid,
+                  title: v.name || product.name,
+                  price: v.priceInfo?.currentPrice?.priceString || v.priceInfo?.currentPrice?.price,
+                  seller: normalizeSeller(v.sellerName || product.sellerDisplayName, v.sellerType),
+                  availability: v.availabilityStatus,
+                  url: v.productPageUrl || product.canonicalUrl,
+                  isSponsored: false,
+                  isVariant: true,
+                  source: "next_data"
+                });
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    const visited = new WeakSet();
+    const MAX_NODES = 18000;
+    let count = 0;
+
+    function walk(node, depth) {
+      if (!node || typeof node !== "object" || depth > 22 || count > MAX_NODES) return;
+      if (visited.has(node)) return;
+      visited.add(node);
+      count++;
+
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i++) {
+          walk(node[i], depth + 1);
+          if (count > MAX_NODES) break;
+        }
+        return;
+      }
+
+      const candidateId = node.usItemId || node.itemId;
+      if (
+        candidateId &&
+        NUMERIC_ID_REGEX.test(String(candidateId)) &&
+        (node.name || node.title || node.canonicalUrl || node.priceInfo || node.price !== undefined)
+      ) {
+        const idStr = String(candidateId);
+        const isLikelyVariant = Boolean(
+          detectedPdpId && idStr !== detectedPdpId && (node.variants || node.selected === false)
+        );
+        mergeItem(map, {
+          id: idStr,
+          title: node.name || node.title || "",
+          price:
+            node.priceInfo?.currentPrice?.priceString ||
+            node.priceInfo?.currentPrice?.price ||
+            node.priceInfo?.linePrice ||
+            (typeof node.price === "object" ? node.price?.priceString || node.price?.price : node.price),
+          seller: normalizeSeller(node.sellerDisplayName || node.sellerName, node.sellerType),
+          availability: node.availabilityStatusV2?.value || node.availabilityStatus,
+          url: node.canonicalUrl || node.productPageUrl || "",
+          isSponsored: Boolean(node.isSponsoredFlag || node.sponsoredProduct),
+          isVariant: isLikelyVariant,
+          source: "next_data"
+        });
+      }
+
+      for (const key in node) {
+        if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
+        if (
+          key === "reviews" ||
+          key === "customerReviews" ||
+          key === "seo" ||
+          key === "header" ||
+          key === "footer" ||
+          key === "ads" ||
+          (key === "modules" && depth > 8)
+        ) {
+          continue;
+        }
+        const val = node[key];
+        if (val && typeof val === "object") {
+          walk(val, depth + 1);
+        }
+      }
+    }
+
+    const searchRoot = data?.props?.pageProps?.initialData?.searchResult || data?.props?.pageProps?.initialData;
+    if (searchRoot) walk(searchRoot, 0);
+
+    return detectedPdpId;
+  }
+
+  // ------------------------------------------------------------
+  // Source 2: DOM scanning (listing cards, links, data attributes)
+  // ------------------------------------------------------------
+  function getCardTitle(card, anchor) {
+    const titleEl = card?.querySelector(
+      '[data-automation-id="product-title"], h3, h2, [class*="lh-title"]'
+    );
+    if (titleEl?.textContent) return cleanText(titleEl.textContent).slice(0, 300);
+    const aria = cleanText(anchor?.getAttribute("aria-label") || "");
+    if (aria.length > 3) return aria.slice(0, 300);
+    const fallback = cleanText(anchor?.textContent || "");
+    return fallback.length > 3 ? fallback.slice(0, 140) : "";
+  }
+
+  function getCardPrice(card) {
+    if (!card) return "";
+    const priceEl = card.querySelector('[data-automation-id="product-price"], [itemprop="price"]');
+    if (priceEl) {
+      const m = priceEl.textContent.match(/\$\s*\d{1,5}(?:,\d{3})*(?:\.\d{2})?/);
+      if (m) return m[0].replace(/\s+/g, "");
+    }
+    return "";
+  }
+
+  function getCardSeller(card) {
+    if (!card) return "";
+    const text = card.innerText || "";
+    const soldMatch =
+      text.match(/Sold and shipped by\s+([^\n|·]+)/i) ||
+      text.match(/Sold by\s+([^\n|·]+)/i);
+    if (soldMatch) return cleanText(soldMatch[1]).slice(0, 60);
+    return "";
+  }
+
+  function getCardAvailability(card) {
+    if (!card) return "";
+    const text = card.innerText || "";
+    if (/\bOut of stock\b/i.test(text)) return "Out of stock";
+    return "";
+  }
+
+  function isBadgeableCard(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (el.closest(".wmid-pdp-panel")) return false;
+    if (el.closest("header, nav, footer")) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 110 || rect.height < 90) return false;
+    return true;
+  }
+
+  function scanDom(map) {
+    const cardTargets = [];
+    const seenCards = new Set();
+
+    const dataIdEls = document.querySelectorAll("[data-item-id]");
+    for (const el of dataIdEls) {
+      if (el.closest(".wmid-badge, .wmid-pdp-panel")) continue;
+      const id = el.getAttribute("data-item-id");
+      if (!id || !NUMERIC_ID_REGEX.test(id)) continue;
+      const anchor = el.querySelector('a[href*="/ip/"], a[href*="rd="]') || el.closest('a[href*="/ip/"]');
+      const href = anchor?.getAttribute("href") || "";
+      const isSponsored = detectCardSponsored(el, href);
+      mergeItem(map, {
+        id,
+        title: getCardTitle(el, anchor),
+        price: getCardPrice(el),
+        seller: getCardSeller(el),
+        availability: getCardAvailability(el),
+        url: extractIdFromUrl(href) === id ? href : "",
+        isSponsored,
+        isVariant: false,
+        source: "dom"
+      });
+      if (!seenCards.has(el)) {
+        seenCards.add(el);
+        cardTargets.push({ el, id, isSponsored });
+      }
+    }
+
+    const anchors = document.querySelectorAll('a[href*="/ip/"], a[href*="/sp/track"], a[href*="rd="]');
+    for (const anchor of anchors) {
+      if (anchor.closest(".wmid-badge, .wmid-pdp-panel")) continue;
+      const href = anchor.getAttribute("href") || "";
+      const id = extractIdFromUrl(href);
+      if (!id) continue;
+
+      const card = anchor.closest('[data-item-id], [role="group"], [data-testid="list-view"], li, article') || null;
+      const isSponsored = detectCardSponsored(card || anchor, href);
+
+      mergeItem(map, {
+        id,
+        title: getCardTitle(card, anchor),
+        price: getCardPrice(card),
+        seller: getCardSeller(card),
+        availability: getCardAvailability(card),
+        url: href,
+        isSponsored,
+        isVariant: false,
+        source: "dom"
+      });
+
+      const targetEl = card || anchor.parentElement;
+      if (targetEl && !seenCards.has(targetEl) && isBadgeableCard(targetEl)) {
+        seenCards.add(targetEl);
+        cardTargets.push({ el: targetEl, id, isSponsored });
+      }
+    }
+
+    return cardTargets;
+  }
+
+  // ------------------------------------------------------------
+  // On-page UI rendering (DOM APIs only — zero innerHTML)
+  // ------------------------------------------------------------
+  function createBadgeElement(id, item) {
+    const badge = document.createElement("button");
+    badge.type = "button";
+    badge.className = "wmid-badge" + (item?.isSponsored ? " wmid-sponsored" : "");
+    badge.dataset.wmidBadge = id;
+    badge.title = "Click to copy Walmart Item ID";
+    badge.setAttribute("aria-label", `Copy Walmart Item ID ${id}`);
+
+    const dot = document.createElement("span");
+    dot.className = "wmid-badge-dot";
+    dot.setAttribute("aria-hidden", "true");
+
+    const label = document.createElement("span");
+    label.className = "wmid-badge-label";
+    label.textContent = "ID";
+
+    const idSpan = document.createElement("span");
+    idSpan.className = "wmid-badge-id";
+    idSpan.textContent = id;
+
+    badge.append(dot, label, idSpan);
+
+    if (item?.isSponsored) {
+      const sp = document.createElement("span");
+      sp.className = "wmid-badge-tag";
+      sp.textContent = "SP";
+      sp.title = "Sponsored listing";
+      badge.append(sp);
+    } else if (item?.seller && isWalmartSeller(item.seller)) {
+      const wm = document.createElement("span");
+      wm.className = "wmid-badge-tag";
+      wm.textContent = "WM";
+      wm.title = "Sold by Walmart";
+      badge.append(wm);
+    }
+
+    const icon = document.createElement("span");
+    icon.className = "wmid-badge-copy-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = "⧉";
+    badge.append(icon);
+
+    badge.addEventListener("pointerdown", stopBubble);
+    badge.addEventListener("mousedown", stopBubble);
+
+    badge.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      const ok = await copyToClipboard(id);
+      if (ok) {
+        badge.classList.add("wmid-copied");
+        icon.textContent = "✓";
+        idSpan.textContent = "Copied!";
+        setTimeout(() => {
+          badge.classList.remove("wmid-copied");
+          icon.textContent = "⧉";
+          idSpan.textContent = id;
+        }, 1200);
+      } else {
+        idSpan.textContent = "Copy failed";
+        setTimeout(() => {
+          idSpan.textContent = id;
+        }, 1200);
+      }
+    });
+
+    return badge;
+  }
+
+  function renderCardBadges(cardTargets, map) {
+    const isPdp = Boolean(extractIdFromUrl(location.href));
+
+    for (const { el, id } of cardTargets) {
+      if (!el || !el.isConnected) continue;
+      if (isPdp && !el.hasAttribute("data-item-id")) continue;
+      if (el.closest(".wmid-badge, .wmid-pdp-panel")) continue;
+
+      // Check existing badges inside this card; remove stale ones if React recycled the node
+      const existingBadges = el.querySelectorAll(".wmid-badge");
+      let alreadyHasCurrent = false;
+      for (const b of existingBadges) {
+        const ownerCard = b.closest("[data-item-id]") || el;
+        if (ownerCard !== el) continue;
+        if (b.dataset.wmidBadge === id) {
+          alreadyHasCurrent = true;
+        } else {
+          b.remove();
+        }
+      }
+      if (alreadyHasCurrent) continue;
+
+      const item = map.get(id);
+      const badge = createBadgeElement(id, item);
+
+      const titleEl = el.querySelector('[data-automation-id="product-title"]');
+      if (titleEl && titleEl.parentElement) {
+        titleEl.parentElement.insertBefore(badge, titleEl);
+      } else {
+        const computedPos = window.getComputedStyle(el).position;
+        if (computedPos === "static") {
+          el.style.position = "relative";
+        }
+        badge.classList.add("wmid-badge-overlay");
+        el.appendChild(badge);
+      }
+    }
+  }
+
+  function removePdpPanel() {
+    const existing = document.querySelector(".wmid-pdp-panel");
+    if (existing) existing.remove();
+  }
+
+  function renderPdpPanel(pdpId, map) {
+    if (!pdpId || pdpDismissedForUrl === location.href) {
+      removePdpPanel();
+      return;
+    }
+
+    let panel = document.querySelector(".wmid-pdp-panel");
+    const item = map.get(pdpId);
+    const variantIds = Array.from(map.values())
+      .filter((x) => x.isVariant && x.id !== pdpId)
+      .map((x) => x.id);
+
+    if (
+      panel &&
+      panel.dataset.pdpId === pdpId &&
+      panel.dataset.variantCount === String(variantIds.length)
+    ) {
+      return;
+    }
+
+    removePdpPanel();
+    panel = document.createElement("div");
+    panel.className = "wmid-pdp-panel";
+    panel.dataset.pdpId = pdpId;
+    panel.dataset.variantCount = String(variantIds.length);
+    panel.setAttribute("role", "region");
+    panel.setAttribute("aria-label", "Walmart Item ID");
+
+    const header = document.createElement("div");
+    header.className = "wmid-pdp-header";
+
+    const brand = document.createElement("span");
+    brand.className = "wmid-pdp-brand";
+    const brandDot = document.createElement("span");
+    brandDot.className = "wmid-badge-dot";
+    brandDot.setAttribute("aria-hidden", "true");
+    brand.append(brandDot, document.createTextNode("Walmart Item ID"));
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "wmid-pdp-close";
+    closeBtn.title = "Hide on this page";
+    closeBtn.setAttribute("aria-label", "Hide Walmart Item ID panel");
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", () => {
+      pdpDismissedForUrl = location.href;
+      removePdpPanel();
+    });
+
+    header.append(brand, closeBtn);
+
+    const row = document.createElement("div");
+    row.className = "wmid-pdp-row";
+
+    const idText = document.createElement("span");
+    idText.className = "wmid-pdp-id";
+    idText.textContent = pdpId;
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "wmid-pdp-btn";
+    copyBtn.textContent = "Copy ID";
+    copyBtn.addEventListener("click", async () => {
+      const ok = await copyToClipboard(pdpId);
+      if (ok) {
+        copyBtn.textContent = "Copied!";
+        copyBtn.classList.add("wmid-copied");
+        setTimeout(() => {
+          copyBtn.textContent = "Copy ID";
+          copyBtn.classList.remove("wmid-copied");
+        }, 1200);
+      } else {
+        copyBtn.textContent = "Failed";
+        setTimeout(() => {
+          copyBtn.textContent = "Copy ID";
+        }, 1200);
+      }
+    });
+
+    row.append(idText, copyBtn);
+    panel.append(header, row);
+
+    if (item && (item.price || item.seller || item.availability)) {
+      const meta = document.createElement("div");
+      meta.className = "wmid-pdp-meta";
+      for (const value of [item.price, item.seller, item.availability]) {
+        if (!value) continue;
+        const chip = document.createElement("span");
+        chip.className = "wmid-pdp-chip";
+        chip.textContent = value;
+        meta.append(chip);
+      }
+      panel.append(meta);
+    }
+
+    if (variantIds.length > 0) {
+      const varRow = document.createElement("div");
+      varRow.className = "wmid-pdp-variants";
+
+      const varLabel = document.createElement("span");
+      varLabel.textContent = `${variantIds.length} variant ID${variantIds.length > 1 ? "s" : ""} found`;
+
+      const copyVarsBtn = document.createElement("button");
+      copyVarsBtn.type = "button";
+      copyVarsBtn.className = "wmid-pdp-link-btn";
+      copyVarsBtn.textContent = "Copy all variants";
+      copyVarsBtn.addEventListener("click", async () => {
+        const allIds = [pdpId, ...variantIds];
+        const ok = await copyToClipboard(allIds.join("\n"));
+        if (ok) {
+          copyVarsBtn.textContent = "Copied!";
+          setTimeout(() => {
+            copyVarsBtn.textContent = "Copy all variants";
+          }, 1200);
+        }
+      });
+
+      varRow.append(varLabel, copyVarsBtn);
+      panel.append(varRow);
+    }
+
+    document.body.appendChild(panel);
+  }
+
+  function applyBadgeVisibility() {
+    if (document.body) {
+      document.body.classList.toggle("wmid-hide-badges", !settings.showBadges);
+    }
+  }
+
+  // ------------------------------------------------------------
+  // Main Scan Orchestrator
+  // ------------------------------------------------------------
+  function runScan() {
+    if (isDestroyed || !isContextValid()) {
+      destroy();
+      return;
+    }
+    if (isScanning) return;
+    isScanning = true;
+
+    try {
+      const map = new Map();
+
+      const urlPdpId = extractIdFromUrl(location.href);
+      if (urlPdpId) {
+        const h1 = document.querySelector("h1");
+        mergeItem(map, {
+          id: urlPdpId,
+          title: h1 ? cleanText(h1.textContent) : "",
+          url: location.href,
+          isSponsored: false,
+          isVariant: false,
+          source: "url"
+        });
+      }
+
+      // Only trust __NEXT_DATA__ while on the initial SSR URL to prevent stale SPA data
+      const onInitialPage = getUrlKey(location.href) === initialUrlKey;
+      const nextPdpId = onInitialPage ? parseNextData(map) : null;
+      mainPdpId = urlPdpId || nextPdpId || null;
+
+      const cardTargets = scanDom(map);
+      extractedMap = map;
+
+      applyBadgeVisibility();
+      if (settings.showBadges) {
+        renderCardBadges(cardTargets, map);
+        renderPdpPanel(mainPdpId, map);
+      } else {
+        removePdpPanel();
+      }
+
+      const badgeCount = urlPdpId
+        ? 1
+        : Array.from(map.values()).filter((x) => !x.isVariant).length;
+      if (badgeCount !== lastBadgeCount) {
+        lastBadgeCount = badgeCount;
+        safeSendMessage({
+          type: "WMID_UPDATE_BADGE",
+          count: badgeCount
+        });
+      }
+
+      if (settings.autoCollect && map.size > 0) {
+        const itemsToSave = Array.from(map.values()).filter((item) => {
+          if (settings.skipSponsored && item.isSponsored) return false;
+          if (!settings.includeVariants && item.isVariant) return false;
+          return true;
+        });
+        if (itemsToSave.length > 0) {
+          const sig = itemsToSave.map((x) => x.id).sort().join(",");
+          if (sig !== lastAutoCollectSig) {
+            lastAutoCollectSig = sig;
+            safeSendMessage({
+              type: "WMID_MERGE_SESSION",
+              items: itemsToSave
+            });
+          }
+        }
+      }
+    } finally {
+      isScanning = false;
+    }
+  }
+
+  function scheduleScan(delay = 350) {
+    if (isDestroyed) return;
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      runScan();
+    }, delay);
+  }
+
+  // ------------------------------------------------------------
+  // Messaging with Popup
+  // ------------------------------------------------------------
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!isContextValid()) {
+      destroy();
+      return false;
+    }
+
+    if (message?.type === "WMID_GET_ITEMS") {
+      runScan();
+      sendResponse({
+        ok: true,
+        url: location.href,
+        isPdp: Boolean(mainPdpId),
+        mainPdpId,
+        items: Array.from(extractedMap.values())
+      });
+      return false;
+    }
+
+    if (message?.type === "WMID_RESCAN") {
+      pdpDismissedForUrl = null;
+      lastAutoCollectSig = "";
+      runScan();
+      sendResponse({
+        ok: true,
+        url: location.href,
+        isPdp: Boolean(mainPdpId),
+        mainPdpId,
+        items: Array.from(extractedMap.values())
+      });
+      return false;
+    }
+
+    if (message?.type === "WMID_UPDATE_SETTINGS") {
+      settings = { ...DEFAULT_SETTINGS, ...(message.settings || {}) };
+      lastAutoCollectSig = "";
+      applyBadgeVisibility();
+      if (settings.showBadges) {
+        pdpDismissedForUrl = null;
+        scheduleScan(50);
+      } else {
+        removePdpPanel();
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    return false;
+  });
+
+  // ------------------------------------------------------------
+  // Boot & Observers (SPA navigation + lazy loaded products)
+  // ------------------------------------------------------------
+  async function init() {
+    if (!isContextValid()) return;
+    try {
+      const stored = await chrome.storage.local.get("settings");
+      if (stored.settings) {
+        settings = { ...DEFAULT_SETTINGS, ...stored.settings };
+      }
+    } catch (_) {}
+
+    runScan();
+
+    domObserver = new MutationObserver((mutations) => {
+      if (!isContextValid()) {
+        destroy();
+        return;
+      }
+      let relevant = false;
+      for (const m of mutations) {
+        const target = m.target;
+        if (target?.nodeType === 1 && target.closest(".wmid-badge, .wmid-pdp-panel")) {
+          continue;
+        }
+        if (m.addedNodes && m.addedNodes.length > 0) {
+          for (const node of m.addedNodes) {
+            if (node.nodeType !== 1) continue;
+            if (node.classList?.contains("wmid-badge") || node.classList?.contains("wmid-pdp-panel")) {
+              continue;
+            }
+            relevant = true;
+            break;
+          }
+        }
+        if (relevant) break;
+      }
+      if (relevant) scheduleScan(450);
+    });
+
+    domObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+
+    window.addEventListener("popstate", () => scheduleScan(250));
+    urlPollInterval = setInterval(() => {
+      if (!isContextValid()) {
+        destroy();
+        return;
+      }
+      if (location.href !== lastUrl) {
+        lastUrl = location.href;
+        pdpDismissedForUrl = null;
+        lastAutoCollectSig = "";
+        lastBadgeCount = -1;
+        scheduleScan(450);
+      }
+    }, 800);
+
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (!isContextValid()) {
+        destroy();
+        return;
+      }
+      if (area === "local" && changes.settings?.newValue) {
+        settings = { ...DEFAULT_SETTINGS, ...changes.settings.newValue };
+        lastAutoCollectSig = "";
+        applyBadgeVisibility();
+        if (settings.showBadges) {
+          scheduleScan(100);
+        } else {
+          removePdpPanel();
+        }
+      }
+    });
+  }
+
+  init();
+})();

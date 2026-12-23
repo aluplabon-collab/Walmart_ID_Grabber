@@ -98,9 +98,15 @@
     }
     const str = String(raw).trim();
     if (!str) return "";
+    if (/^\$?\s*\d{1,5}(?:,\d{3})*\.\d$/.test(str)) {
+      const cleaned = str.replace(/^\$\s*/, "");
+      return `$${cleaned}0`;
+    }
     if (str.startsWith("$")) return str.slice(0, 32);
-    const match = str.match(/\d+(?:,\d{3})*(?:\.\d{1,2})?/);
-    return match ? `$${match[0]}` : str.slice(0, 32);
+    const match = str.match(/\d{1,5}(?:,\d{3})*(?:\.\d{1,2})?/);
+    if (!match) return str.slice(0, 32);
+    const num = match[0];
+    return /\.\d$/.test(num) ? `$${num}0` : `$${num}`;
   }
 
   function extractIdFromUrl(rawUrl) {
@@ -214,10 +220,24 @@
       return;
     }
 
+    const prevPrice = prev.price || "";
+    const nextPrice = formatPrice(incoming.price);
+    let resolvedPrice = prevPrice || nextPrice;
+    if (prevPrice && nextPrice) {
+      const prevHasDot = /\.\d{2}\b/.test(prevPrice);
+      const nextHasDot = /\.\d{2}\b/.test(nextPrice);
+      // Prefer structured __NEXT_DATA__ price or a decimal price over a non-decimal DOM fallback
+      if (incoming.source === "next_data" && prev.source !== "next_data") {
+        resolvedPrice = nextPrice;
+      } else if (!prevHasDot && nextHasDot) {
+        resolvedPrice = nextPrice;
+      }
+    }
+
     map.set(id, {
       id,
       title: prev.title || cleanText(incoming.title || "").slice(0, 300),
-      price: prev.price || formatPrice(incoming.price),
+      price: resolvedPrice,
       seller: prev.seller || cleanText(incoming.seller || "").slice(0, 100),
       availability: prev.availability || normalizeAvailability(incoming.availability),
       url: prev.url.length > url.length ? prev.url : url,
@@ -398,13 +418,158 @@
     return fallback.length > 3 ? fallback.slice(0, 140) : "";
   }
 
+  function isStrikethroughElement(el, boundary) {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const tag = cur.tagName;
+      if (tag === "S" || tag === "DEL" || tag === "STRIKE") return true;
+      const cls = typeof cur.className === "string" ? cur.className : "";
+      if (/\bstrike\b/i.test(cls)) return true;
+      try {
+        const style = window.getComputedStyle(cur);
+        if (style?.textDecorationLine?.includes("line-through")) return true;
+      } catch (_) {}
+      if (cur === boundary) break;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function extractPriceTokens(root, boundary, skipStrikethrough = true) {
+    const tokens = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (skipStrikethrough && isStrikethroughElement(parent, boundary)) continue;
+      const text = cleanText(node.nodeValue || "");
+      if (text) tokens.push(text);
+    }
+    return tokens;
+  }
+
+  function reconstructPriceFromParts(parts) {
+    if (!Array.isArray(parts) || parts.length === 0) return "";
+
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!p) continue;
+      // Ignore strikethrough / "Was" price segments (unless the same token also holds current/now price)
+      if (/\bwas\b/i.test(p)) {
+        const currentInSame = p.match(
+          /(?:current\s+price(?:\s+is)?|now)\s*(?:from\s*)?(\$\s*\d{1,5}(?:,\d{3})*\.\d{2})\b/i
+        );
+        if (currentInSame) return formatPrice(currentInSame[1].replace(/\s+/g, ""));
+        if (/\$\s*\d/.test(p)) continue;
+        while (i + 1 < parts.length && /^[\d$.,]+$/.test(parts[i + 1])) i++;
+        continue;
+      }
+
+      // Token already contains a complete decimal price like "$3.50" or "Now $3.50"
+      const fullDec = p.match(/\$\s*(\d{1,5}(?:,\d{3})*\.\d{2})\b/);
+      if (fullDec) return `$${fullDec[1]}`;
+
+      // Standalone "$" token followed by split dollars and cents spans
+      if (p === "$") {
+        const next = parts[i + 1] || "";
+        const next2 = parts[i + 2] || "";
+        const next3 = parts[i + 3] || "";
+
+        if (/^\d{1,5}(?:,\d{3})*\.\d{2}$/.test(next)) {
+          return `$${next}`;
+        }
+        if (/^\d{1,5}(?:,\d{3})*$/.test(next)) {
+          if (next2 === "." && /^\d{2}$/.test(next3)) {
+            return `$${next}.${next3}`;
+          }
+          if (/^\d{2}$/.test(next2)) {
+            return `$${next}.${next2}`;
+          }
+          return `$${next}`;
+        }
+        continue;
+      }
+
+      // Dollar sign attached to dollars (e.g. "$3" or "Now $3"), cents in next token ("50")
+      const dollarOnly = p.match(/\$\s*(\d{1,5}(?:,\d{3})*)$/);
+      if (dollarOnly) {
+        const dollars = dollarOnly[1];
+        const next = parts[i + 1] || "";
+        const next2 = parts[i + 2] || "";
+        if (next === "." && /^\d{2}$/.test(next2)) {
+          return `$${dollars}.${next2}`;
+        }
+        if (/^\d{2}$/.test(next)) {
+          return `$${dollars}.${next}`;
+        }
+        return `$${dollars}`;
+      }
+    }
+
+    return "";
+  }
+
   function getCardPrice(card) {
     if (!card) return "";
-    const priceEl = card.querySelector('[data-automation-id="product-price"], [itemprop="price"]');
-    if (priceEl) {
-      const m = priceEl.textContent.match(/\$\s*\d{1,5}(?:,\d{3})*(?:\.\d{2})?/);
-      if (m) return m[0].replace(/\s+/g, "");
+    const priceEl = card.querySelector('[data-automation-id="product-price"]');
+    const itemPropEl =
+      priceEl?.querySelector('[itemprop="price"]') ||
+      card.querySelector('[itemprop="price"]');
+
+    // 1. Prefer structured microdata attribute (e.g. content="3.50")
+    if (itemPropEl) {
+      const contentAttr = cleanText(itemPropEl.getAttribute("content") || "");
+      if (contentAttr && /^\$?\s*\d{1,5}(?:,\d{3})*(?:\.\d{1,2})?$/.test(contentAttr)) {
+        return formatPrice(contentAttr);
+      }
     }
+
+    const containers = [];
+    if (priceEl) containers.push(priceEl);
+    if (itemPropEl && itemPropEl !== priceEl) containers.push(itemPropEl);
+
+    for (const container of containers) {
+      const text = cleanText(container.textContent || "");
+
+      // 2. Match explicit screen-reader / current price WITH decimals (avoids "Now $350" & "Was $4.12")
+      const currentMatch = text.match(
+        /(?:current\s+price(?:\s+is)?|now)\s*(?:from\s*)?(\$\s*\d{1,5}(?:,\d{3})*\.\d{2})\b/i
+      );
+      if (currentMatch) return formatPrice(currentMatch[1].replace(/\s+/g, ""));
+
+      // 3. Reconstruct from Walmart's split visual spans (e.g. <span>$</span><span>3</span><span>50</span>)
+      const visualBlocks = container.querySelectorAll('[aria-hidden="true"]');
+      for (const block of visualBlocks) {
+        if (isStrikethroughElement(block, container)) continue;
+        const blockText = cleanText(block.textContent || "");
+        if (/\bwas\b/i.test(blockText)) continue;
+        const directDec = blockText.match(/\$\s*(\d{1,5}(?:,\d{3})*\.\d{2})\b/);
+        if (directDec) return formatPrice(directDec[1]);
+
+        const tokens = extractPriceTokens(block, container, true);
+        const reconstructed = reconstructPriceFromParts(tokens);
+        if (reconstructed) return reconstructed;
+      }
+
+      // 4. Reconstruct from non-strikethrough text nodes directly inside the price container
+      const allTokens = extractPriceTokens(container, container, true);
+      const fromContainer = reconstructPriceFromParts(allTokens);
+      if (fromContainer) return fromContainer;
+
+      // 5. Fallback: strip "Was $X.XX" and look for any decimal price
+      const withoutWas = text.replace(/\bwas\s*\$\s*\d{1,5}(?:,\d{3})*(?:\.\d{2})?/gi, " ");
+      const decMatch = withoutWas.match(/\$\s*(\d{1,5}(?:,\d{3})*\.\d{2})\b/);
+      if (decMatch) return formatPrice(decMatch[1]);
+    }
+
+    // 6. Card-wide fallback for screen-reader "current price" text placed outside priceEl
+    const cardText = cleanText(card.textContent || "");
+    const srFallback = cardText.match(
+      /current\s+price(?:\s+is)?(?:\s+now)?(?:\s+from)?\s*(\$\s*\d{1,5}(?:,\d{3})*\.\d{2})\b/i
+    );
+    if (srFallback) return formatPrice(srFallback[1].replace(/\s+/g, ""));
+
     return "";
   }
 

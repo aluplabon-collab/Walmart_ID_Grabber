@@ -36,6 +36,7 @@ function sanitizeItem(item) {
   if (!NUMERIC_ID_REGEX.test(id)) return null;
   return {
     id,
+    brand: typeof item.brand === "string" ? item.brand.slice(0, 100) : "",
     title: typeof item.title === "string" ? item.title.slice(0, 300) : "",
     price: typeof item.price === "string" ? item.price.slice(0, 32) : "",
     seller: typeof item.seller === "string" ? item.seller.slice(0, 100) : "",
@@ -112,6 +113,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           } else {
             safeMap[item.id] = {
               ...prev,
+              brand: item.brand || prev.brand || "",
               title: item.title || prev.title,
               price: item.price || prev.price,
               seller: item.seller || prev.seller,

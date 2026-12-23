@@ -5,7 +5,7 @@
 Walmart ID Grabber does **not** collect, transmit, sell, or share any personal data or browsing history.
 
 ## What Data Is Processed
-- When you visit `https://www.walmart.com` or `https://walmart.com`, the extension reads publicly visible product data (item ID, title, price, seller name, availability status, sponsored flag, and product URL) directly from the open page in your browser.
+- When you visit `https://www.walmart.com` or `https://walmart.com`, the extension reads publicly visible product data (item ID, brand, title, price, seller name, availability status, sponsored flag, and product URL) directly from the open page in your browser.
 
 ## How Data Is Stored
 - Extracted session items and extension preferences are stored **locally on your device only** using `chrome.storage.local`.

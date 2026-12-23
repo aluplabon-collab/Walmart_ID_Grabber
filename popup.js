@@ -34,6 +34,8 @@ const els = {
   itemsList: document.getElementById("itemsList"),
   emptyState: document.getElementById("emptyState"),
   copyAllBtn: document.getElementById("copyAllBtn"),
+  copyPricesBtn: document.getElementById("copyPricesBtn"),
+  copyBrandsBtn: document.getElementById("copyBrandsBtn"),
   copyDelimiter: document.getElementById("copyDelimiter"),
   exportCsvBtn: document.getElementById("exportCsvBtn"),
   exportTxtBtn: document.getElementById("exportTxtBtn"),
@@ -102,7 +104,7 @@ function getFilteredItems() {
     if (!settings.includeVariants && item.isVariant) return false;
 
     if (query) {
-      const hay = `${item.id} ${item.title || ""} ${item.seller || ""}`.toLowerCase();
+      const hay = `${item.id} ${item.brand || ""} ${item.title || ""} ${item.seller || ""}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;
@@ -223,7 +225,12 @@ function render() {
   els.statVariants.textContent = String(source.filter((x) => x.isVariant).length);
 
   const hasFiltered = filtered.length > 0;
+  const nonEmptyPrices = filtered.filter((x) => Boolean(x.price)).length;
+  const nonEmptyBrands = filtered.filter((x) => Boolean(x.brand)).length;
+
   els.copyAllBtn.disabled = !hasFiltered;
+  els.copyPricesBtn.disabled = nonEmptyPrices === 0;
+  els.copyBrandsBtn.disabled = nonEmptyBrands === 0;
   els.exportCsvBtn.disabled = !hasFiltered;
   els.exportTxtBtn.disabled = !hasFiltered;
 
@@ -299,11 +306,21 @@ function render() {
 
     main.append(idLine);
 
-    if (item.title) {
+    if (item.brand || item.title) {
       const title = document.createElement("div");
       title.className = "item-title";
-      title.textContent = item.title;
-      title.title = item.title;
+      if (item.brand) {
+        const brandSpan = document.createElement("span");
+        brandSpan.className = "item-brand";
+        brandSpan.textContent = item.brand;
+        title.append(brandSpan);
+        if (item.title) {
+          title.append(document.createTextNode(` · ${item.title}`));
+        }
+      } else {
+        title.textContent = item.title;
+      }
+      title.title = [item.brand, item.title].filter(Boolean).join(" · ");
       main.append(title);
     }
 
@@ -481,6 +498,40 @@ function bindEvents() {
     );
   });
 
+  async function copyColumn(field, labelSingular, labelPlural) {
+    const filtered = getFilteredItems();
+    if (!filtered.length) return;
+    const values = filtered.map((x) => x[field] || "");
+    const nonEmptyCount = values.filter(Boolean).length;
+    if (nonEmptyCount === 0) {
+      showToast(`No ${labelPlural} found to copy`, true);
+      return;
+    }
+    const delim = getDelimiterChar();
+    // Preserve blank rows for newline paste so columns align with Copy All IDs in spreadsheets
+    const out = delim === "\n" ? values : values.filter(Boolean);
+    const ok = await copyText(out.join(delim));
+    if (!ok) {
+      showToast("Clipboard copy failed", true);
+      return;
+    }
+    const suffix =
+      delim === "\n" && nonEmptyCount < filtered.length
+        ? ` (${nonEmptyCount}/${filtered.length} aligned)`
+        : "";
+    showToast(
+      `Copied ${nonEmptyCount} ${nonEmptyCount === 1 ? labelSingular : labelPlural}${suffix}`
+    );
+  }
+
+  els.copyPricesBtn.addEventListener("click", () =>
+    copyColumn("price", "price", "prices")
+  );
+
+  els.copyBrandsBtn.addEventListener("click", () =>
+    copyColumn("brand", "brand", "brands")
+  );
+
   els.exportTxtBtn.addEventListener("click", () => {
     const filtered = getFilteredItems();
     if (!filtered.length) return;
@@ -492,9 +543,10 @@ function bindEvents() {
   els.exportCsvBtn.addEventListener("click", () => {
     const filtered = getFilteredItems();
     if (!filtered.length) return;
-    const header = ["Walmart ID", "Title", "Price", "Seller", "Availability", "Sponsored", "Variant", "URL"];
+    const header = ["Walmart ID", "Brand", "Title", "Price", "Seller", "Availability", "Sponsored", "Variant", "URL"];
     const rows = filtered.map((item) => [
       item.id,
+      item.brand || "",
       item.title || "",
       item.price || "",
       item.seller || "",

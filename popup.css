@@ -247,8 +247,8 @@ body {
 /* List */
 .list-wrap {
   flex: 1;
-  min-height: 130px;
-  max-height: 225px;
+  min-height: 115px;
+  max-height: 195px;
   overflow-y: auto;
   margin: 0 12px;
   border: 1px solid var(--border);
@@ -340,6 +340,11 @@ body {
   margin-top: 2px;
 }
 
+.item-brand {
+  font-weight: 600;
+  color: #334155;
+}
+
 .item-side {
   display: flex;
   align-items: center;
@@ -421,6 +426,23 @@ a:focus-visible {
 .copy-group {
   display: flex;
   gap: 6px;
+}
+
+.copy-extra-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.btn-copy-extra {
+  font-weight: 600;
+  color: var(--wm-blue-dark);
+  border-color: #cbd5e1;
+}
+
+.btn-copy-extra:hover:not(:disabled) {
+  border-color: var(--wm-blue);
+  background: #eff6ff;
 }
 
 .btn {

@@ -57,7 +57,7 @@
         type="search"
         id="searchInput"
         class="search-input"
-        placeholder="Filter by ID, title, or seller..."
+        placeholder="Filter by ID, brand, title, or seller..."
         autocomplete="off"
       />
 
@@ -98,6 +98,10 @@
           <option value="comma">Comma</option>
           <option value="space">Space</option>
         </select>
+      </div>
+      <div class="copy-extra-row">
+        <button id="copyPricesBtn" class="btn btn-secondary btn-copy-extra" title="Copy all filtered prices using the selected separator">Copy Prices</button>
+        <button id="copyBrandsBtn" class="btn btn-secondary btn-copy-extra" title="Copy all filtered brand names using the selected separator">Copy Brands</button>
       </div>
       <div class="export-row">
         <button id="exportCsvBtn" class="btn btn-secondary">Export CSV</button>

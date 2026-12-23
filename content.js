@@ -195,6 +195,16 @@
     return "";
   }
 
+  function normalizeBrand(raw) {
+    if (!raw) return "";
+    if (typeof raw === "object") {
+      return normalizeBrand(raw.name || raw.displayName || "");
+    }
+    const str = cleanText(String(raw)).replace(/^brand:\s*/i, "");
+    if (!str || /^https?:\/\//i.test(str) || str.length < 2) return "";
+    return str.slice(0, 100);
+  }
+
   function isWalmartSeller(seller) {
     if (!seller) return false;
     return /\bwalmart\b/i.test(seller);
@@ -204,10 +214,12 @@
     if (!incoming || !incoming.id || !NUMERIC_ID_REGEX.test(String(incoming.id))) return;
     const id = String(incoming.id);
     const url = buildCanonicalUrl(id, incoming.url);
+    const incomingBrand = normalizeBrand(incoming.brand);
     const prev = map.get(id);
     if (!prev) {
       map.set(id, {
         id,
+        brand: incomingBrand,
         title: cleanText(incoming.title || "").slice(0, 300),
         price: formatPrice(incoming.price),
         seller: cleanText(incoming.seller || "").slice(0, 100),
@@ -234,8 +246,14 @@
       }
     }
 
+    let resolvedBrand = prev.brand || incomingBrand;
+    if (prev.brand && incomingBrand && incoming.source === "next_data" && prev.source !== "next_data") {
+      resolvedBrand = incomingBrand;
+    }
+
     map.set(id, {
       id,
+      brand: resolvedBrand,
       title: prev.title || cleanText(incoming.title || "").slice(0, 300),
       price: resolvedPrice,
       seller: prev.seller || cleanText(incoming.seller || "").slice(0, 100),
@@ -296,6 +314,7 @@
         detectedPdpId = String(product.usItemId);
         mergeItem(map, {
           id: detectedPdpId,
+          brand: product.brandName || product.brand,
           title: product.name,
           price:
             product.priceInfo?.currentPrice?.priceString ||
@@ -317,6 +336,7 @@
               if (vid !== detectedPdpId) {
                 mergeItem(map, {
                   id: vid,
+                  brand: v.brandName || v.brand || product.brandName || product.brand,
                   title: v.name || product.name,
                   price: v.priceInfo?.currentPrice?.priceString || v.priceInfo?.currentPrice?.price,
                   seller: normalizeSeller(v.sellerName || product.sellerDisplayName, v.sellerType),
@@ -363,6 +383,7 @@
         );
         mergeItem(map, {
           id: idStr,
+          brand: node.brandName || node.brand,
           title: node.name || node.title || "",
           price:
             node.priceInfo?.currentPrice?.priceString ||
@@ -573,6 +594,63 @@
     return "";
   }
 
+  function getCardBrand(card) {
+    if (!card) return "";
+    const selectors = [
+      '[data-automation-id="product-brand"]',
+      '[data-testid="product-brand"]',
+      '[data-seo-id="brand-name"]',
+      '[itemprop="brand"]',
+      'a[href*="/brand/"]'
+    ];
+    for (const sel of selectors) {
+      const el = card.querySelector(sel);
+      if (!el || el.closest(".wmid-badge, .wmid-pdp-panel, header, nav, footer")) continue;
+      const val = normalizeBrand(
+        el.getAttribute("content") || el.textContent || ""
+      );
+      if (val) return val;
+    }
+    return "";
+  }
+
+  function getPdpBrand() {
+    const selectors = [
+      '[data-seo-id="brand-name"]',
+      '[data-testid="product-brand-link"]',
+      'main [itemprop="brand"]',
+      '[itemprop="brand"]',
+      'main a[href*="/brand/"]'
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (!el || el.closest(".wmid-badge, .wmid-pdp-panel, header, nav, footer")) continue;
+      const val = normalizeBrand(
+        el.getAttribute("content") || el.textContent || ""
+      );
+      if (val) return val;
+    }
+    return "";
+  }
+
+  function parseJsonLdBrand() {
+    const scripts = document.querySelectorAll('script[type="application/ld+json"]');
+    for (const script of scripts) {
+      if (!script.textContent) continue;
+      try {
+        const parsed = JSON.parse(script.textContent);
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+        for (const obj of list) {
+          if (obj && (obj["@type"] === "Product" || obj.sku || obj.offers) && obj.brand) {
+            const b = normalizeBrand(obj.brand);
+            if (b) return b;
+          }
+        }
+      } catch (_) {}
+    }
+    return "";
+  }
+
   function getCardSeller(card) {
     if (!card) return "";
     const text = card.innerText || "";
@@ -613,6 +691,7 @@
       const isSponsored = detectCardSponsored(el, href);
       mergeItem(map, {
         id,
+        brand: getCardBrand(el),
         title: getCardTitle(el, anchor),
         price: getCardPrice(el),
         seller: getCardSeller(el),
@@ -640,6 +719,7 @@
 
       mergeItem(map, {
         id,
+        brand: getCardBrand(card),
         title: getCardTitle(card, anchor),
         price: getCardPrice(card),
         seller: getCardSeller(card),
@@ -789,10 +869,13 @@
       .filter((x) => x.isVariant && x.id !== pdpId)
       .map((x) => x.id);
 
+    const metaSig = [item?.brand || "", item?.price || "", item?.seller || "", item?.availability || ""].join("|");
+
     if (
       panel &&
       panel.dataset.pdpId === pdpId &&
-      panel.dataset.variantCount === String(variantIds.length)
+      panel.dataset.variantCount === String(variantIds.length) &&
+      panel.dataset.metaSig === metaSig
     ) {
       return;
     }
@@ -802,6 +885,7 @@
     panel.className = "wmid-pdp-panel";
     panel.dataset.pdpId = pdpId;
     panel.dataset.variantCount = String(variantIds.length);
+    panel.dataset.metaSig = metaSig;
     panel.setAttribute("role", "region");
     panel.setAttribute("aria-label", "Walmart Item ID");
 
@@ -859,10 +943,10 @@
     row.append(idText, copyBtn);
     panel.append(header, row);
 
-    if (item && (item.price || item.seller || item.availability)) {
+    if (item && (item.brand || item.price || item.seller || item.availability)) {
       const meta = document.createElement("div");
       meta.className = "wmid-pdp-meta";
-      for (const value of [item.price, item.seller, item.availability]) {
+      for (const value of [item.brand, item.price, item.seller, item.availability]) {
         if (!value) continue;
         const chip = document.createElement("span");
         chip.className = "wmid-pdp-chip";
@@ -922,10 +1006,12 @@
       const map = new Map();
 
       const urlPdpId = extractIdFromUrl(location.href);
+      const onInitialPage = getUrlKey(location.href) === initialUrlKey;
       if (urlPdpId) {
         const h1 = document.querySelector("h1");
         mergeItem(map, {
           id: urlPdpId,
+          brand: getPdpBrand() || (onInitialPage ? parseJsonLdBrand() : ""),
           title: h1 ? cleanText(h1.textContent) : "",
           url: location.href,
           isSponsored: false,
@@ -935,7 +1021,6 @@
       }
 
       // Only trust __NEXT_DATA__ while on the initial SSR URL to prevent stale SPA data
-      const onInitialPage = getUrlKey(location.href) === initialUrlKey;
       const nextPdpId = onInitialPage ? parseNextData(map) : null;
       mainPdpId = urlPdpId || nextPdpId || null;
 

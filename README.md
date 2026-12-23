@@ -7,18 +7,18 @@ A lightweight, privacy-first **Manifest V3 Chrome extension** to extract, overla
 ## Features
 
 - **On-Page ID Badges:** Displays clickable `ID <number>` badges on product cards across search and category pages (with `SP` for sponsored and `WM` for Walmart-sold items). Click any badge to copy its ID instantly.
-- **Product Page Floating Card:** On `/ip/...` product pages, shows the main `usItemId`, quick metadata (price, seller, availability when detected), one-click **Copy ID**, and **Copy all variants** when variant IDs are present.
+- **Product Page Floating Card:** On `/ip/...` product pages, shows the main `usItemId`, quick metadata (brand, price, seller, availability when detected), one-click **Copy ID**, and **Copy all variants** when variant IDs are present.
 - **Bulk Extractor Popup:**
   - Switch between **Current Page** and **Session Saved** (collect deduplicated IDs across multiple pages; remove individual items or clear all).
-  - Search by ID, title, or seller, and filter with **No sponsored**, **Walmart sold**, **In stock**, and **Variants**.
-  - **Copy All IDs** separated by lines, commas, or spaces.
-  - **Export CSV** (UTF-8 BOM for Excel, formula-injection safe) or **Export TXT** (one ID per line).
+  - Search by ID, brand, title, or seller, and filter with **No sponsored**, **Walmart sold**, **In stock**, and **Variants**.
+  - One-click **Copy All IDs**, **Copy Prices**, and **Copy Brands** separated by lines, commas, or spaces (with row alignment preserved for line-separated spreadsheet pastes).
+  - **Export CSV** (includes Brand column; UTF-8 BOM for Excel, formula-injection safe) or **Export TXT** (one ID per line).
   - Toggle **On-page badges** and **Auto-collect pages** right from the popup footer.
 - **Resilient & Lightweight:** Reads `__NEXT_DATA__` (only on the initial SSR URL to avoid stale SPA data), `data-item-id` attributes, `/ip/` links, and decoded sponsored redirect links. Automatically cleans up if the extension is updated while a tab stays open.
 
 ## Installing From the ZIP (Sharing With Others)
 
-1. Download and **unzip** `walmart-id-grabber-v1.0.1.zip` to a permanent folder on your computer.
+1. Download and **unzip** `walmart-id-grabber-v1.1.0.zip` to a permanent folder on your computer.
 2. Open Chrome (v110+) and navigate to `chrome://extensions`.
 3. Turn on **Developer mode** (toggle in the top-right corner).
 4. Click **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
@@ -32,7 +32,7 @@ A lightweight, privacy-first **Manifest V3 Chrome extension** to extract, overla
 
 ## Chrome Web Store Publishing Notes
 
-The archive `dist/walmart-id-grabber-v1.0.1.zip` contains only the runtime files required for upload to the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole).
+The archive `dist/walmart-id-grabber-v1.1.0.zip` contains only the runtime files required for upload to the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole).
 
 Suggested permission justifications for store review:
 - **`storage`**: Persists user filter preferences and the optional local session ID list.

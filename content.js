@@ -353,6 +353,45 @@
       }
     } catch (_) {}
 
+    const searchResult = data?.props?.pageProps?.initialData?.searchResult;
+
+    // Directly extract searchResult.itemStacks first so MAX_NODES never truncates them
+    if (searchResult && Array.isArray(searchResult.itemStacks)) {
+      for (const stack of searchResult.itemStacks) {
+        const items = stack?.items;
+        if (!Array.isArray(items)) continue;
+        for (const item of items) {
+          if (!item || typeof item !== "object") continue;
+          const idVal = item.usItemId || item.itemId || item.id;
+          if (!idVal || !NUMERIC_ID_REGEX.test(String(idVal))) continue;
+          mergeItem(map, {
+            id: String(idVal),
+            brand:
+              item.brandName ||
+              item.brand ||
+              item.primaryBrand ||
+              item.basic?.brand,
+            title: item.name || item.title || "",
+            price:
+              item.priceInfo?.currentPrice?.priceString ||
+              item.priceInfo?.currentPrice?.price ||
+              item.priceInfo?.linePrice ||
+              item.priceInfo?.itemPrice ||
+              (typeof item.price === "object" ? item.price?.priceString || item.price?.price : item.price),
+            seller: normalizeSeller(
+              item.sellerDisplayName || item.sellerName,
+              item.sellerType
+            ),
+            availability: item.availabilityStatusV2?.value || item.availabilityStatus,
+            url: item.canonicalUrl || item.productPageUrl || "",
+            isSponsored: Boolean(item.isSponsoredFlag || item.sponsoredProduct),
+            isVariant: false,
+            source: "next_data"
+          });
+        }
+      }
+    }
+
     const visited = new WeakSet();
     const MAX_NODES = 18000;
     let count = 0;
@@ -383,12 +422,17 @@
         );
         mergeItem(map, {
           id: idStr,
-          brand: node.brandName || node.brand,
+          brand:
+            node.brandName ||
+            node.brand ||
+            node.primaryBrand ||
+            node.basic?.brand,
           title: node.name || node.title || "",
           price:
             node.priceInfo?.currentPrice?.priceString ||
             node.priceInfo?.currentPrice?.price ||
             node.priceInfo?.linePrice ||
+            node.priceInfo?.itemPrice ||
             (typeof node.price === "object" ? node.price?.priceString || node.price?.price : node.price),
           seller: normalizeSeller(node.sellerDisplayName || node.sellerName, node.sellerType),
           availability: node.availabilityStatusV2?.value || node.availabilityStatus,
@@ -433,10 +477,15 @@
       '[data-automation-id="product-title"], h3, h2, [class*="lh-title"]'
     );
     if (titleEl?.textContent) return cleanText(titleEl.textContent).slice(0, 300);
-    const aria = cleanText(anchor?.getAttribute("aria-label") || "");
-    if (aria.length > 3) return aria.slice(0, 300);
-    const fallback = cleanText(anchor?.textContent || "");
-    return fallback.length > 3 ? fallback.slice(0, 140) : "";
+    const rawFallback = cleanText(
+      anchor?.getAttribute("aria-label") || anchor?.textContent || ""
+    );
+    if (rawFallback.length > 3) {
+      // Strip trailing ", Price $40.96" from screen-reader link summaries
+      const cleaned = rawFallback.replace(/,?\s*\bPrice\s*\$\s*\d{1,5}(?:,\d{3})*(?:\.\d{2})?\b.*$/i, "").trim();
+      return (cleaned || rawFallback).slice(0, 300);
+    }
+    return "";
   }
 
   function isStrikethroughElement(el, boundary) {
@@ -531,12 +580,13 @@
     return "";
   }
 
-  function getCardPrice(card) {
-    if (!card) return "";
-    const priceEl = card.querySelector('[data-automation-id="product-price"]');
+  function getCardPrice(card, anchor) {
+    if (!card && !anchor) return "";
+    const priceEl = card?.querySelector('[data-automation-id="product-price"]') || null;
     const itemPropEl =
       priceEl?.querySelector('[itemprop="price"]') ||
-      card.querySelector('[itemprop="price"]');
+      card?.querySelector('[itemprop="price"]') ||
+      null;
 
     // 1. Prefer structured microdata attribute (e.g. content="3.50")
     if (itemPropEl) {
@@ -584,14 +634,39 @@
       if (decMatch) return formatPrice(decMatch[1]);
     }
 
-    // 6. Card-wide fallback for screen-reader "current price" text placed outside priceEl
-    const cardText = cleanText(card.textContent || "");
-    const srFallback = cardText.match(
-      /current\s+price(?:\s+is)?(?:\s+now)?(?:\s+from)?\s*(\$\s*\d{1,5}(?:,\d{3})*\.\d{2})\b/i
+    // 6. Check screen-reader link text / aria-label (e.g. "..., Price $40.96")
+    const linkText = cleanText(
+      `${anchor?.getAttribute("aria-label") || ""} ${anchor?.textContent || ""}`
     );
-    if (srFallback) return formatPrice(srFallback[1].replace(/\s+/g, ""));
+    if (linkText) {
+      const explicitLinkPrice = linkText.match(
+        /(?:current\s+price(?:\s+is)?(?:\s+now)?|(?<!was\s)\bprice)\s*:?\s*(\$\s*\d{1,5}(?:,\d{3})*(?:\.\d{2})?)\b/i
+      );
+      if (explicitLinkPrice) return formatPrice(explicitLinkPrice[1].replace(/\s+/g, ""));
+    }
+
+    // 7. Card-wide fallback for screen-reader "current price" / "Price $X.XX" text placed outside priceEl
+    if (card) {
+      const cardText = cleanText(card.textContent || "");
+      const srFallback = cardText.match(
+        /(?:current\s+price(?:\s+is)?(?:\s+now)?(?:\s+from)?|(?<!was\s)\bprice)\s*:?\s*(\$\s*\d{1,5}(?:,\d{3})*\.\d{2})\b/i
+      );
+      if (srFallback) return formatPrice(srFallback[1].replace(/\s+/g, ""));
+    }
 
     return "";
+  }
+
+  const NON_BRAND_LABELS = /^(?:best\s*seller|overall\s*pick|popular\s*pick|rollback|reduced\s*price|clearance|new\s*arrival|sponsored|options|save\b|only\s+\d|in\s+\d|add\b|shop\b|pickup|delivery|shipping|sold\s+by|free\s+|walmart\+|now\b|was\b|from\b|more\s+options|out\s+of\s+stock|\d+\+?\s*bought)/i;
+
+  function isLikelyBrandLabel(text) {
+    const t = cleanText(text || "");
+    if (!t || t.length < 2 || t.length > 40) return false;
+    if (/[$¢%]/.test(t)) return false;
+    if (/\b(?:stars?|reviews?|ratings?|carts?|fl\s*oz|count|pack|lb|oz)\b/i.test(t)) return false;
+    if (NON_BRAND_LABELS.test(t)) return false;
+    if (/^\d[\d.,\s]*$/.test(t)) return false;
+    return true;
   }
 
   function getCardBrand(card) {
@@ -599,6 +674,7 @@
     const selectors = [
       '[data-automation-id="product-brand"]',
       '[data-testid="product-brand"]',
+      '[data-testid="product-tile-brand"]',
       '[data-seo-id="brand-name"]',
       '[itemprop="brand"]',
       'a[href*="/brand/"]'
@@ -611,6 +687,22 @@
       );
       if (val) return val;
     }
+
+    // Check immediate previous sibling above product-title if it holds a short brand label
+    const titleEl = card.querySelector('[data-automation-id="product-title"]');
+    if (titleEl) {
+      let prev = titleEl.previousElementSibling;
+      let steps = 0;
+      while (prev && steps < 2) {
+        if (!prev.classList?.contains("wmid-badge")) {
+          const text = cleanText(prev.textContent || "");
+          if (isLikelyBrandLabel(text)) return normalizeBrand(text);
+        }
+        prev = prev.previousElementSibling;
+        steps++;
+      }
+    }
+
     return "";
   }
 
@@ -677,6 +769,52 @@
     return true;
   }
 
+  function countDistinctItemIds(container) {
+    const ids = new Set();
+    const els = container.querySelectorAll("[data-item-id]");
+    for (const el of els) {
+      const id = el.getAttribute("data-item-id");
+      if (id && NUMERIC_ID_REGEX.test(id)) ids.add(id);
+      if (ids.size > 1) return ids.size;
+    }
+    const links = container.querySelectorAll('a[href*="/ip/"]');
+    for (const a of links) {
+      const id = extractIdFromUrl(a.getAttribute("href") || "");
+      if (id) ids.add(id);
+      if (ids.size > 1) return ids.size;
+    }
+    return ids.size;
+  }
+
+  // Walk upward from an anchor or small [data-item-id] node to the full single-product card
+  function resolveCardContainer(startEl) {
+    if (!startEl) return null;
+    if (
+      startEl.tagName !== "A" &&
+      (startEl.querySelector?.('[data-automation-id="product-price"]') ||
+        startEl.querySelector?.('[data-automation-id="product-title"]'))
+    ) {
+      return startEl;
+    }
+
+    let best = startEl.tagName === "A" ? null : startEl;
+    let cur = startEl.parentElement;
+    for (let depth = 0; depth < 6 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+      if (cur.tagName === "MAIN" || cur.tagName === "HEADER" || cur.tagName === "FOOTER") break;
+      const idCount = countDistinctItemIds(cur);
+      if (idCount > 1) break;
+      if (
+        cur.querySelector('[data-automation-id="product-price"]') ||
+        cur.querySelector('[data-automation-id="product-title"]')
+      ) {
+        return cur;
+      }
+      if (!best) best = cur;
+      cur = cur.parentElement;
+    }
+    return best;
+  }
+
   function scanDom(map) {
     const cardTargets = [];
     const seenCards = new Set();
@@ -686,24 +824,28 @@
       if (el.closest(".wmid-badge, .wmid-pdp-panel")) continue;
       const id = el.getAttribute("data-item-id");
       if (!id || !NUMERIC_ID_REGEX.test(id)) continue;
-      const anchor = el.querySelector('a[href*="/ip/"], a[href*="rd="]') || el.closest('a[href*="/ip/"]');
+      const card = resolveCardContainer(el) || el;
+      const anchor =
+        (el.tagName === "A" ? el : null) ||
+        card.querySelector('a[href*="/ip/"], a[href*="rd="]') ||
+        el.closest('a[href*="/ip/"]');
       const href = anchor?.getAttribute("href") || "";
-      const isSponsored = detectCardSponsored(el, href);
+      const isSponsored = detectCardSponsored(card, href);
       mergeItem(map, {
         id,
-        brand: getCardBrand(el),
-        title: getCardTitle(el, anchor),
-        price: getCardPrice(el),
-        seller: getCardSeller(el),
-        availability: getCardAvailability(el),
+        brand: getCardBrand(card),
+        title: getCardTitle(card, anchor),
+        price: getCardPrice(card, anchor),
+        seller: getCardSeller(card),
+        availability: getCardAvailability(card),
         url: extractIdFromUrl(href) === id ? href : "",
         isSponsored,
         isVariant: false,
         source: "dom"
       });
-      if (!seenCards.has(el)) {
-        seenCards.add(el);
-        cardTargets.push({ el, id, isSponsored });
+      if (!seenCards.has(card)) {
+        seenCards.add(card);
+        cardTargets.push({ el: card, id, isSponsored });
       }
     }
 
@@ -714,14 +856,17 @@
       const id = extractIdFromUrl(href);
       if (!id) continue;
 
-      const card = anchor.closest('[data-item-id], [role="group"], [data-testid="list-view"], li, article') || null;
+      const rawCard =
+        anchor.closest('[data-item-id], [role="group"], [data-testid="list-view"], li, article') ||
+        anchor;
+      const card = resolveCardContainer(rawCard);
       const isSponsored = detectCardSponsored(card || anchor, href);
 
       mergeItem(map, {
         id,
         brand: getCardBrand(card),
         title: getCardTitle(card, anchor),
-        price: getCardPrice(card),
+        price: getCardPrice(card, anchor),
         seller: getCardSeller(card),
         availability: getCardAvailability(card),
         url: href,

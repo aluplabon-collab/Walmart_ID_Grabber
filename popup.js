@@ -231,6 +231,14 @@ function render() {
   els.copyAllBtn.disabled = !hasFiltered;
   els.copyPricesBtn.disabled = nonEmptyPrices === 0;
   els.copyBrandsBtn.disabled = nonEmptyBrands === 0;
+  els.copyPricesBtn.title =
+    nonEmptyPrices === 0 && hasFiltered
+      ? "No prices detected on this view — try refreshing the tab (F5)"
+      : "Copy all filtered prices using the selected separator";
+  els.copyBrandsBtn.title =
+    nonEmptyBrands === 0 && hasFiltered
+      ? "No brand metadata detected on this view — try refreshing the tab (F5) or opening the product page"
+      : "Copy all filtered brand names using the selected separator";
   els.exportCsvBtn.disabled = !hasFiltered;
   els.exportTxtBtn.disabled = !hasFiltered;
 

@@ -18,7 +18,7 @@ A lightweight, privacy-first **Manifest V3 Chrome extension** to extract, overla
 
 ## Installing From the ZIP (Sharing With Others)
 
-1. Download and **unzip** `walmart-id-grabber-v1.1.1.zip` to a permanent folder on your computer.
+1. Download and **unzip** `walmart-id-grabber-v1.2.1.zip` to a permanent folder on your computer.
 2. Open Chrome (v110+) and navigate to `chrome://extensions`.
 3. Turn on **Developer mode** (toggle in the top-right corner).
 4. Click **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
@@ -32,7 +32,7 @@ A lightweight, privacy-first **Manifest V3 Chrome extension** to extract, overla
 
 ## Chrome Web Store Publishing Notes
 
-The archive `dist/walmart-id-grabber-v1.1.1.zip` contains only the runtime files required for upload to the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole).
+The archive `dist/walmart-id-grabber-v1.2.1.zip` contains only the runtime files required for upload to the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole).
 
 Suggested permission justifications for store review:
 - **`storage`**: Persists user filter preferences and the optional local session ID list.

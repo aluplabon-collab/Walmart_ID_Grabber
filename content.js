@@ -195,6 +195,8 @@
     return "";
   }
 
+  let knownBrands = new Set(); // Official brand names collected from Walmart facets/items
+
   function normalizeBrand(raw) {
     if (!raw) return "";
     if (typeof raw === "object") {
@@ -203,6 +205,279 @@
     const str = cleanText(String(raw)).replace(/^brand:\s*/i, "");
     if (!str || /^https?:\/\//i.test(str) || str.length < 2) return "";
     return str.slice(0, 100);
+  }
+
+  function extractBrandFromNode(node) {
+    if (!node || typeof node !== "object") return "";
+    return (
+      normalizeBrand(node.brandName) ||
+      normalizeBrand(node.brand) ||
+      normalizeBrand(node.primaryBrand) ||
+      normalizeBrand(node.basic?.brand) ||
+      normalizeBrand(node.product?.brand) ||
+      normalizeBrand(node.productAttributes?.brand) ||
+      normalizeBrand(node.manufacturerName) ||
+      ""
+    );
+  }
+
+  function escapeRegex(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  const GENERIC_BRAND_WORDS = new Set([
+    "all", "now", "one", "two", "the", "and", "for", "with", "new", "free",
+    "plus", "pure", "best", "good", "real", "big", "mini", "pro", "max",
+    "gold", "blue", "red", "green", "black", "white", "easy", "fast",
+    "fresh", "hot", "cold", "kids", "men", "women", "home", "life", "time",
+    "value", "great", "family", "original", "simple", "smart", "total",
+    "select", "choice", "daily", "basic", "basics", "natural", "organic"
+  ]);
+
+  function addKnownBrand(set, raw) {
+    const b = normalizeBrand(raw);
+    if (!b || b.length < 2 || b.length > 60) return;
+    set.add(b);
+  }
+
+  function collectFacetBrands(root, set) {
+    if (!root || typeof root !== "object") return;
+
+    const visited = new WeakSet();
+    const MAX_FACET_NODES = 15000;
+    let count = 0;
+
+    function extractFacetValues(facet) {
+      const arrays = [facet.values, facet.options, facet.items, facet.list, facet.facets];
+      for (const arr of arrays) {
+        if (!Array.isArray(arr)) continue;
+        for (const v of arr) {
+          if (typeof v === "string") {
+            addKnownBrand(set, v);
+          } else if (v && typeof v === "object") {
+            addKnownBrand(set, v.name || v.displayName || v.title || v.label || v.value);
+          }
+        }
+      }
+    }
+
+    function walkFacets(node, depth) {
+      if (!node || typeof node !== "object" || depth > 18 || count > MAX_FACET_NODES) return;
+      if (visited.has(node)) return;
+      visited.add(node);
+      count++;
+
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i++) {
+          walkFacets(node[i], depth + 1);
+          if (count > MAX_FACET_NODES) break;
+        }
+        return;
+      }
+
+      const type = String(node.type || node.identifier || node.id || node.facetId || node.key || "").toLowerCase();
+      const name = String(node.name || node.displayName || node.title || node.label || "").trim().toLowerCase();
+      if (
+        type === "brand" ||
+        type === "facet_brand" ||
+        type.endsWith(":brand") ||
+        name === "brand" ||
+        name === "brands"
+      ) {
+        extractFacetValues(node);
+      }
+
+      // Catch individual pills/filters encoded as "brand:Great Value" or "brand%3AGreat+Value"
+      for (const k of ["id", "query", "url", "facet", "seoValue", "value"]) {
+        const val = node[k];
+        if (typeof val === "string" && /brand(?:%3A|:)/i.test(val)) {
+          const m = val.match(/brand(?:%3A|:)([^&,;]+)/i);
+          if (m) {
+            try {
+              const decoded = decodeURIComponent(m[1].replace(/\+/g, " "));
+              addKnownBrand(set, decoded);
+            } catch (_) {}
+          }
+        }
+      }
+
+      for (const key in node) {
+        if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
+        if (
+          key === "reviews" ||
+          key === "customerReviews" ||
+          key === "seo" ||
+          key === "header" ||
+          key === "footer" ||
+          key === "itemStacks"
+        ) {
+          continue;
+        }
+        const child = node[key];
+        if (child && typeof child === "object") {
+          walkFacets(child, depth + 1);
+        }
+      }
+    }
+
+    walkFacets(root, 0);
+  }
+
+  function collectDomBrandFilters(set) {
+    // Only inspect links/inputs explicitly tied to Walmart's Brand facet filter
+    const brandLinks = document.querySelectorAll('a[href*="/brand/"]');
+    for (const a of brandLinks) {
+      if (a.closest(".wmid-badge, .wmid-pdp-panel, header, nav, footer")) continue;
+      addKnownBrand(set, a.textContent || "");
+    }
+    const brandInputs = document.querySelectorAll(
+      '[href*="facet="][href*="brand%3A"], [href*="facet="][href*="brand:"]'
+    );
+    for (const el of brandInputs) {
+      const href = el.getAttribute("href") || "";
+      const match = href.match(/brand(?:%3A|:)([^&]+)/i);
+      if (match) {
+        try {
+          addKnownBrand(set, decodeURIComponent(match[1].replace(/\+/g, " ")));
+        } catch (_) {}
+      }
+    }
+  }
+
+  function matchBrandFromTitle(title, sortedBrands) {
+    if (!title || sortedBrands.length === 0) return "";
+    // Strip leading pack prefix like "(2 pack) ", "2-Pack ", "Pack of 4 "
+    const stripped = title
+      .replace(/^(?:\(\s*\d+\s*[- ]?(?:pack|pk|ct|count)\s*\)|\d+\s*[- ]?(?:pack|pk|ct|count)|pack\s+of\s+\d+)\s+/i, "")
+      .trim();
+
+    // Pass 1: match at the start of the title (highest precision)
+    for (const brand of sortedBrands) {
+      const lower = brand.toLowerCase();
+      if (GENERIC_BRAND_WORDS.has(lower)) continue;
+      const re = new RegExp(`^${escapeRegex(brand)}(?:\\b|[\\s,'’®™!-])`, "i");
+      if (re.test(stripped) || re.test(title)) {
+        return brand;
+      }
+    }
+
+    // Pass 2: multi-word or distinctive (4+ char) brand anywhere in title
+    for (const brand of sortedBrands) {
+      const lower = brand.toLowerCase();
+      if (GENERIC_BRAND_WORDS.has(lower)) continue;
+      if (!/\s/.test(brand) && brand.length < 4) continue;
+      const re = new RegExp(`\\b${escapeRegex(brand)}\\b`, "i");
+      if (re.test(stripped)) {
+        return brand;
+      }
+    }
+
+    return "";
+  }
+
+  // Well-known multi-word brand prefixes used ONLY as a fallback when Walmart omits brand metadata
+  const KNOWN_MULTI_WORD_BRANDS = [
+    "Better Homes & Gardens", "Birds Eye Voila!", "Birds Eye", "Ben's Original",
+    "Great Value", "Freshness Guaranteed", "Sam's Choice", "Member's Mark",
+    "Kirkland Signature", "Parent's Choice", "Spring Valley", "Ozark Trail",
+    "Time and Tru", "No Boundaries", "Wonder Nation", "Old El Paso",
+    "Betty Crocker", "Nature Valley", "Hidden Valley", "Sweet Baby Ray's",
+    "Marie Callender's", "Healthy Choice", "Lean Cuisine", "Hillshire Farm",
+    "Oscar Mayer", "Jimmy Dean", "Chef Boyardee", "Hamburger Helper",
+    "Core Power", "Optimum Nutrition", "Best Foods", "Kid Cuisine",
+    "Boston Market", "Smart Ones", "Saffron Road", "Michael Angelo's",
+    "Foster Farms", "Barber Foods", "Van de Kamp's", "Farm Rich",
+    "TGI Fridays", "White Castle", "State Fair", "Hebrew National",
+    "Ball Park", "Hot Pockets", "Bagel Bites", "El Monterey",
+    "Red Baron", "Green Giant", "Del Monte", "Bumble Bee",
+    "Chicken of the Sea", "Hormel Compleats", "Dinty Moore",
+    "Top Ramen", "Cup Noodles", "General Mills", "Uncle Ben's",
+    "Trader Joe's", "Kraft Mac & Cheese", "Stouffer's", "Annie's",
+    "Amy's", "Jimmy Dean", "Jack Link's", "Sara Lee", "Pepperidge Farm",
+    "Nature's Own", "Dave's Killer Bread", "Thomas'", "Bob's Red Mill",
+    "Simply Orange", "Minute Maid", "Tropicana", "Ocean Spray",
+    "Blue Diamond", "Planters", "Snyder's of Hanover", "Cape Cod",
+    "Kettle Brand", "Smartfood", "Frito-Lay", "Mountain Dew",
+    "Coca-Cola", "Dr Pepper", "Monster Energy", "Red Bull"
+  ].sort((a, b) => b.length - a.length);
+
+  const TITLE_NON_BRAND_FIRST_WORDS = new Set([
+    ...GENERIC_BRAND_WORDS,
+    "men", "men's", "mens", "women", "women's", "womens", "kids", "kids'",
+    "baby", "toddler", "boys", "girls", "adult", "unisex", "youth",
+    "pack", "set", "lot", "pair", "bundle", "bulk", "variety", "assorted",
+    "combo", "multi", "twin", "single", "double", "triple", "case", "box",
+    "frozen", "canned", "dried", "baked", "grilled", "roasted", "fried",
+    "smoked", "sliced", "diced", "chopped", "shredded", "crushed", "ground",
+    "spicy", "mild", "sweet", "sour", "salty", "creamy", "crispy", "crunchy",
+    "classic", "traditional", "homestyle", "deluxe", "premium", "extra",
+    "super", "ultra", "mega", "jumbo", "giant", "large", "medium", "small",
+    "tiny", "long", "short", "tall", "wide", "heavy", "light", "lite",
+    "low", "high", "zero", "sugar", "fat", "gluten", "dairy", "keto",
+    "vegan", "vegetarian", "kosher", "halal", "non", "all", "ready",
+    "instant", "quick", "microwave", "oven", "air", "slow", "pre",
+    "chef", "great", "good", "best", "top", "new", "save", "price",
+    "deal", "value", "sale", "rollback", "clearance", "limited", "special",
+    "in", "on", "at", "by", "from", "with", "no", "non", "the", "a", "an",
+    "1", "2", "3", "4", "5", "6", "8", "10", "12", "16", "20", "24", "30"
+  ]);
+
+  function stripTitleLeadingNoise(title) {
+    let s = cleanText(title || "");
+    // Repeatedly strip common Walmart promo/pack prefixes
+    let prev;
+    do {
+      prev = s;
+      s = s
+        .replace(/^(?:in\s+[\dk+]+\+?\s+people'?s\s+carts?|best\s*seller|overall\s*pick|popular\s*pick|rollback|reduced\s*price|sponsored|clearance|new\s*arrival)[,:\s-]+/i, "")
+        .replace(/^(?:\(\s*\d+\s*[- ]?(?:pack|pk|ct|count)\s*\)|\d+\s*[- ]?(?:pack|pk|ct|count)|pack\s+of\s+\d+)\s+/i, "")
+        .trim();
+    } while (s !== prev);
+    return s;
+  }
+
+  function inferBrandFromTitle(title) {
+    const cleaned = stripTitleLeadingNoise(title);
+    if (!cleaned) return "";
+
+    // 1. Known multi-word brand prefixes
+    for (const b of KNOWN_MULTI_WORD_BRANDS) {
+      const re = new RegExp(`^${escapeRegex(b)}(?:\\b|[\\s,'’®™!-])`, "i");
+      if (re.test(cleaned)) return b;
+    }
+
+    // 2. Leading capitalized brand token (handles possessives like "Stouffer's", "Kellogg's", "On-Cor", "Onn.")
+    const tokenMatch = cleaned.match(/^([A-Z][A-Za-z0-9&'’.\-!]{1,24})(?=\s|$|,)/);
+    if (!tokenMatch) return "";
+    const token = tokenMatch[1].replace(/[,:;]+$/, "");
+    const lower = token.toLowerCase().replace(/[.’'!]+$/, "");
+    if (token.length < 2 || TITLE_NON_BRAND_FIRST_WORDS.has(lower) || TITLE_NON_BRAND_FIRST_WORDS.has(token.toLowerCase())) {
+      return "";
+    }
+    // Reject pure numbers or units
+    if (/^\d+(?:oz|lb|ct|pk|g|mg|ml|l|in|ft)?$/i.test(token)) return "";
+    return token;
+  }
+
+  function enrichMissingBrands(map, brandSet) {
+    const sorted = brandSet && brandSet.size > 0
+      ? Array.from(brandSet).sort((a, b) => b.length - a.length)
+      : [];
+
+    for (const item of map.values()) {
+      if (item.brand) continue;
+      if (sorted.length > 0) {
+        const matched = matchBrandFromTitle(item.title, sorted);
+        if (matched) {
+          item.brand = matched;
+          continue;
+        }
+      }
+      const inferred = inferBrandFromTitle(item.title);
+      if (inferred) {
+        item.brand = inferred;
+      }
+    }
   }
 
   function isWalmartSeller(seller) {
@@ -354,6 +629,10 @@
     } catch (_) {}
 
     const searchResult = data?.props?.pageProps?.initialData?.searchResult;
+    // Recursively harvest official Brand facets anywhere in pageProps
+    if (data?.props?.pageProps) {
+      collectFacetBrands(data.props.pageProps, knownBrands);
+    }
 
     // Directly extract searchResult.itemStacks first so MAX_NODES never truncates them
     if (searchResult && Array.isArray(searchResult.itemStacks)) {
@@ -364,13 +643,11 @@
           if (!item || typeof item !== "object") continue;
           const idVal = item.usItemId || item.itemId || item.id;
           if (!idVal || !NUMERIC_ID_REGEX.test(String(idVal))) continue;
+          const itemBrand = extractBrandFromNode(item);
+          if (itemBrand) addKnownBrand(knownBrands, itemBrand);
           mergeItem(map, {
             id: String(idVal),
-            brand:
-              item.brandName ||
-              item.brand ||
-              item.primaryBrand ||
-              item.basic?.brand,
+            brand: itemBrand,
             title: item.name || item.title || "",
             price:
               item.priceInfo?.currentPrice?.priceString ||
@@ -420,13 +697,11 @@
         const isLikelyVariant = Boolean(
           detectedPdpId && idStr !== detectedPdpId && (node.variants || node.selected === false)
         );
+        const nodeBrand = extractBrandFromNode(node);
+        if (nodeBrand) addKnownBrand(knownBrands, nodeBrand);
         mergeItem(map, {
           id: idStr,
-          brand:
-            node.brandName ||
-            node.brand ||
-            node.primaryBrand ||
-            node.basic?.brand,
+          brand: nodeBrand,
           title: node.name || node.title || "",
           price:
             node.priceInfo?.currentPrice?.priceString ||
@@ -657,7 +932,7 @@
     return "";
   }
 
-  const NON_BRAND_LABELS = /^(?:best\s*seller|overall\s*pick|popular\s*pick|rollback|reduced\s*price|clearance|new\s*arrival|sponsored|options|save\b|only\s+\d|in\s+\d|add\b|shop\b|pickup|delivery|shipping|sold\s+by|free\s+|walmart\+|now\b|was\b|from\b|more\s+options|out\s+of\s+stock|\d+\+?\s*bought)/i;
+  const NON_BRAND_LABELS = /^(?:best\s*seller|overall\s*pick|popular\s*pick|rollback|reduced\s*price|clearance|new\s*arrival|sponsored|options|save\b|subscribe\b|only\s+\d|in\s+\d|add\b|shop\b|pickup|delivery|shipping|sold\s+by|free\s+|walmart\+|now\b|was\b|from\b|more\s+options|out\s+of\s+stock|in\s+stock|arrives\b|today\b|tomorrow\b|each\b|ea\b|\d+\+?\s*bought)/i;
 
   function isLikelyBrandLabel(text) {
     const t = cleanText(text || "");
@@ -688,9 +963,32 @@
       if (val) return val;
     }
 
-    // Check immediate previous sibling above product-title if it holds a short brand label
+    // Check product-title element and adjacent siblings for a distinct short brand label
     const titleEl = card.querySelector('[data-automation-id="product-title"]');
     if (titleEl) {
+      // 1. Short bold child element inside product-title (e.g. <span><b>Tyson</b> Country Fried...</span>)
+      const firstChild = titleEl.firstElementChild;
+      if (firstChild && firstChild.children.length === 0) {
+        const childText = cleanText(firstChild.textContent || "");
+        const fullText = cleanText(titleEl.textContent || "");
+        if (
+          childText &&
+          fullText.length > childText.length + 3 &&
+          isLikelyBrandLabel(childText)
+        ) {
+          const tag = firstChild.tagName;
+          let isBold = tag === "B" || tag === "STRONG";
+          if (!isBold) {
+            try {
+              const fw = parseInt(window.getComputedStyle(firstChild).fontWeight, 10);
+              if (fw >= 600) isBold = true;
+            } catch (_) {}
+          }
+          if (isBold) return normalizeBrand(childText);
+        }
+      }
+
+      // 2. Immediate previous sibling above product-title (skipping our injected badge)
       let prev = titleEl.previousElementSibling;
       let steps = 0;
       while (prev && steps < 2) {
@@ -700,6 +998,12 @@
         }
         prev = prev.previousElementSibling;
         steps++;
+      }
+
+      // 3. When Walmart puts only the short brand name inside titleEl itself
+      const selfText = cleanText(titleEl.textContent || "");
+      if (isLikelyBrandLabel(selfText) && selfText.split(/\s+/).length <= 3) {
+        return normalizeBrand(selfText);
       }
     }
 
@@ -1149,6 +1453,7 @@
 
     try {
       const map = new Map();
+      knownBrands = new Set();
 
       const urlPdpId = extractIdFromUrl(location.href);
       const onInitialPage = getUrlKey(location.href) === initialUrlKey;
@@ -1170,6 +1475,14 @@
       mainPdpId = urlPdpId || nextPdpId || null;
 
       const cardTargets = scanDom(map);
+
+      // Fill missing brands using official Walmart Brand facets & brands seen on this page
+      collectDomBrandFilters(knownBrands);
+      for (const item of map.values()) {
+        if (item.brand) addKnownBrand(knownBrands, item.brand);
+      }
+      enrichMissingBrands(map, knownBrands);
+
       extractedMap = map;
 
       applyBadgeVisibility();
@@ -1330,6 +1643,7 @@
         pdpDismissedForUrl = null;
         lastAutoCollectSig = "";
         lastBadgeCount = -1;
+        knownBrands = new Set();
         scheduleScan(450);
       }
     }, 800);

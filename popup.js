@@ -312,22 +312,20 @@ function render() {
       idLine.append(tag);
     }
 
+    if (item.brand) {
+      const brandTag = document.createElement("span");
+      brandTag.className = "mini-tag brand";
+      brandTag.textContent = item.brand;
+      brandTag.title = `Brand: ${item.brand}`;
+      idLine.append(brandTag);
+    }
+
     main.append(idLine);
 
-    if (item.brand || item.title) {
+    if (item.title) {
       const title = document.createElement("div");
       title.className = "item-title";
-      if (item.brand) {
-        const brandSpan = document.createElement("span");
-        brandSpan.className = "item-brand";
-        brandSpan.textContent = item.brand;
-        title.append(brandSpan);
-        if (item.title) {
-          title.append(document.createTextNode(` · ${item.title}`));
-        }
-      } else {
-        title.textContent = item.title;
-      }
+      title.textContent = item.title;
       title.title = [item.brand, item.title].filter(Boolean).join(" · ");
       main.append(title);
     }
